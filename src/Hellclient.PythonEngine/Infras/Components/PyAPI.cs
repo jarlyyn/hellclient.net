@@ -61,12 +61,12 @@ public class PyAPI(ScriptAPI api, PyModule scope)
         var result = new List<string>();
         if (arg != null && !arg.IsNone() && PyList.IsListType(arg))
         {
-            var pl = PyList.AsList(arg);
+            using var pl = PyList.AsList(arg);
             if (pl != null && !pl.IsNone())
             {
                 foreach (PyObject item in pl)
                 {
-                    result.Add(item?.ToString() ?? "");
+                    using (item) result.Add(item?.ToString() ?? "");
                 }
             }
         }
@@ -75,7 +75,10 @@ public class PyAPI(ScriptAPI api, PyModule scope)
     public static List<string> StringArrayFromObject(PyObject? obj)
     {
         var result = new List<string>();
-        LoadArray(obj).ForEach(item => result.Add(item?.ToString() ?? ""));
+        foreach (var item in LoadArray(obj))
+        {
+            using (item) result.Add(item?.ToString() ?? "");
+        }
         return result;
     }
     public static List<PyObject> LoadArray(PyObject? obj)
@@ -83,7 +86,7 @@ public class PyAPI(ScriptAPI api, PyModule scope)
         var result = new List<PyObject>();
         if (obj != null && !obj.IsNone() && PyList.IsListType(obj))
         {
-            var pl = PyList.AsList(obj);
+            using var pl = PyList.AsList(obj);
             if (pl != null && !pl.IsNone())
             {
                 foreach (PyObject item in pl)
@@ -119,10 +122,12 @@ public class PyAPI(ScriptAPI api, PyModule scope)
         var result = new Dictionary<string, string>();
         if (arg != null && arg is PyDict pd)
         {
-            foreach (var key in pd.Keys())
+            using var keys = pd.Keys();
+            foreach (PyObject key in keys)
             {
-                var value = pd[key];
-                result[key?.ToString() ?? ""] = ConvertString(value);
+                using (key)
+                using (var value = pd[key])
+                    result[key.ToString() ?? ""] = ConvertString(value);
             }
         }
         return result;
@@ -132,7 +137,8 @@ public class PyAPI(ScriptAPI api, PyModule scope)
         var result = new PyList();
         foreach (var v in list)
         {
-            result.Append(v.ToPython());
+            using var value = v.ToPython();
+            result.Append(value);
         }
         return result;
     }

@@ -6,6 +6,8 @@ namespace Hellclient.Infras.Components;
 
 public class Metronome
 {
+    public const int MaxQueuedCommands = 10_000;
+    public const int MaxQueuedCharacters = 4 * 1024 * 1024;
     public static TimeSpan DefaultCheckInterval = TimeSpan.FromMilliseconds(50);
     public static TimeSpan DefaultInterval = TimeSpan.FromMilliseconds(1000);
 

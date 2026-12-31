@@ -13,11 +13,14 @@ public partial class PythonScriptService
 {
     private void AppendToWorld(PyModule scope, PyObject world, string name, PyObject call)
     {
+        using (call)
+        {
         scope.Set(name, call);
         world.SetAttr(name.ToLower(), call);
         if (name.ToLower() != name)
         {
             world.SetAttr(name, call);
+        }
         }
     }
 
@@ -25,7 +28,7 @@ public partial class PythonScriptService
     {
         var local = context.Scope;
         var a = context.PyAPI;
-        var world=(new WorldAPI()).ToPython();
+        using var world=(new WorldAPI()).ToPython();
 #pragma warning disable CS8974 // 将方法组转换为非委托类型
         AppendToWorld(local, world, "print", PyObject.FromManagedObject(a.Print));
         AppendToWorld(local, world, "Note", PyObject.FromManagedObject(a.Note));

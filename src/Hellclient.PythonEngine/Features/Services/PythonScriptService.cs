@@ -84,22 +84,42 @@ public partial class PythonScriptService : IPythonScriptService
             }
         }
     }
-    private PyObject? callByName(PythonEngineContext context, string funcname, params PyObject[] args)
+    private void callByName(PythonEngineContext context, string funcname, params object?[] args)
+        => invokeByName(context, funcname, false, args);
+
+    private bool callBooleanByName(PythonEngineContext context, string funcname, params object?[] args)
+        => invokeByName(context, funcname, true, args);
+
+    // Called with the GIL held. Existing PyObjects are borrowed; converted arguments are owned here.
+    private bool invokeByName(PythonEngineContext context, string funcname, bool readBoolean, object?[] args)
     {
+        var owned = new List<PyObject>();
         try
         {
-            var func = context.Scope.Eval(funcname);
-            if (func is not null && func is Python.Runtime.PyObject pyFunc)
+            using var func = context.Scope.Eval(funcname);
+            var pyArgs = new PyObject[args.Length];
+            for (var i = 0; i < args.Length; i++)
             {
-                return pyFunc.Invoke(args);
+                if (args[i] is PyObject borrowed) pyArgs[i] = borrowed;
+                else
+                {
+                    var value = args[i].ToPython();
+                    owned.Add(value);
+                    pyArgs[i] = value;
+                }
             }
-
+            using var result = func.Invoke(pyArgs);
+            return readBoolean && result.IsTrue();
         }
         catch (Exception ex)
         {
             handleError(context, ex);
         }
-        return null;
+        finally
+        {
+            foreach (var value in owned) value.Dispose();
+        }
+        return false;
     }
     public void Run(PythonEngineContext context, string script)
     {
@@ -126,6 +146,7 @@ public partial class PythonScriptService : IPythonScriptService
                 callByName(context, context.Events.OnClose);
             }
             context.Scope.Dispose();
+            context.Global.Dispose();
         }
 
     }
@@ -156,31 +177,29 @@ public partial class PythonScriptService : IPythonScriptService
         {
             return;
         }
-        using var model = new PyDict();
-        if (model == null)
-        {
-            return;
-        }
         using (Python.Runtime.Py.GIL())
         {
+            using var model = new PyDict();
             foreach (var kv in matchResult.Named)
             {
-                model[kv.Key] = kv.Value.ToPython();
+                using var value = kv.Value.ToPython();
+                model[kv.Key] = value;
             }
             for (var k = 0; k < matchResult.List.Count; k++)
             {
                 switch (k)
                 {
                     case 0:
-                        model["10"] = matchResult.List[k].ToPython();
+                        using (var value = matchResult.List[k].ToPython()) model["10"] = value;
                         break;
                     case > 9:
                         break;
 
                 }
-                model[$"{(k - 1).ToString()}"] = matchResult.List[k].ToPython();
+                using var item = matchResult.List[k].ToPython();
+                model[$"{(k - 1).ToString()}"] = item;
             }
-            callByName(context, trigger.Script, trigger.Name.ToPython(), line.ToPlainText().ToPython(), model);
+            callByName(context, trigger.Script, trigger.Name, line.ToPlainText(), model);
         }
     }
     public void OnAlias(PythonEngineContext context, string message, Alias alias, MatchResult matchResult)
@@ -189,67 +208,64 @@ public partial class PythonScriptService : IPythonScriptService
         {
             return;
         }
-        using var model = new PyDict();
-        if (model == null)
-        {
-            return;
-        }
         using (Python.Runtime.Py.GIL())
         {
-
+            using var model = new PyDict();
             foreach (var kv in matchResult.Named)
             {
-                model[kv.Key] = kv.Value.ToPython();
+                using var value = kv.Value.ToPython();
+                model[kv.Key] = value;
             }
             for (var k = 0; k < matchResult.List.Count; k++)
             {
                 switch (k)
                 {
                     case 0:
-                        model["10"] = matchResult.List[k].ToPython();
+                        using (var value = matchResult.List[k].ToPython()) model["10"] = value;
                         break;
                     case > 9:
                         break;
 
                 }
-                model[$"{(k - 1).ToString()}"] = matchResult.List[k].ToPython();
+                using var item = matchResult.List[k].ToPython();
+                model[$"{(k - 1).ToString()}"] = item;
             }
-            callByName(context, alias.Script, alias.Name.ToPython(), message.ToPython(), model);
+            callByName(context, alias.Script, alias.Name, message, model);
         }
     }
     public void OnTimer(PythonEngineContext context, World.Types.Timer timer)
     {
         using (Python.Runtime.Py.GIL())
         {
-            callByName(context, timer.Script, timer.Name.ToPython());
+            callByName(context, timer.Script, timer.Name);
         }
     }
     public void OnCallback(PythonEngineContext context, Callback cb)
     {
         using (Python.Runtime.Py.GIL())
         {
-            callByName(context, cb.Script, cb.Name.ToPython(), cb.ID.ToPython(), cb.Code.ToPython(), cb.Data.ToPython());
+            callByName(context, cb.Script, cb.Name, cb.ID, cb.Code, cb.Data);
         }
     }
     public void OnBroadCast(PythonEngineContext context, Broadcast bc)
     {
         using (Python.Runtime.Py.GIL())
         {
-            callByName(context, context.Events.OnBroadcast, bc.Message.ToPython(), bc.Global.ToPython(), bc.Channel.ToPython(), bc.ID.ToPython());
+            callByName(context, context.Events.OnBroadcast, bc.Message, bc.Global, bc.Channel, bc.ID);
         }
     }
     public void OnHUDClick(PythonEngineContext context, Click c)
     {
         using (Python.Runtime.Py.GIL())
         {
-            callByName(context, context.Events.OnHUDClick, c.X.ToPython(), c.Y.ToPython());
+            callByName(context, context.Events.OnHUDClick, c.X, c.Y);
         }
     }
     public void OnResponse(PythonEngineContext context, Message msg)
     {
         using (Python.Runtime.Py.GIL())
         {
-            callByName(context, context.Events.OnResponse, msg.Type.ToPython(), msg.ID.ToPython(), msg.Data.ToPython());
+            callByName(context, context.Events.OnResponse, msg.Type, msg.ID, msg.Data);
         }
     }
     public void OnAssist(PythonEngineContext context, string script)
@@ -285,7 +301,7 @@ public partial class PythonScriptService : IPythonScriptService
         {
             using (Python.Runtime.Py.GIL())
             {
-                callByName(context, context.Events.OnKeyUp, key.ToPython());
+                callByName(context, context.Events.OnKeyUp, key);
             }
         }
     }
@@ -297,7 +313,7 @@ public partial class PythonScriptService : IPythonScriptService
         }
         using (Python.Runtime.Py.GIL())
         {
-            return callByName(context, context.Events.OnSubneg, code.ToPython(), data.ToPython())?.IsTrue() ?? false;
+            return callBooleanByName(context, context.Events.OnSubneg, code, data);
         }
     }
     public bool OnLine(PythonEngineContext context, string line, string ansi)
@@ -308,7 +324,7 @@ public partial class PythonScriptService : IPythonScriptService
         }
         using (Python.Runtime.Py.GIL())
         {
-            return callByName(context, context.Events.OnLine, line.ToPython(), ansi.ToPython())?.IsTrue() ?? false;
+            return callBooleanByName(context, context.Events.OnLine, line, ansi);
         }
     }
     public void OnAfterLine(PythonEngineContext context, string line, string ansi)
@@ -317,7 +333,7 @@ public partial class PythonScriptService : IPythonScriptService
         {
             using (Python.Runtime.Py.GIL())
             {
-                callByName(context, context.Events.OnAfterLine, line.ToPython(), ansi.ToPython());
+                callByName(context, context.Events.OnAfterLine, line, ansi);
             }
         }
     }
@@ -329,7 +345,7 @@ public partial class PythonScriptService : IPythonScriptService
         }
         using (Python.Runtime.Py.GIL())
         {
-            return callByName(context, context.Events.OnSend, message.ToPython())?.IsTrue() ?? false;
+            return callBooleanByName(context, context.Events.OnSend, message);
         }
     }
 

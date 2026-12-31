@@ -183,16 +183,35 @@ public class MetronomeService : IMetronomeService
     }
     public void append(WorldContext context, List<Command> rawcmds, bool grouped)
     {
+        long count = 0;
+        long characters = 0;
+        foreach (var group in context.Metronome.Queue)
+        {
+            foreach (var cmd in group)
+            {
+                count++;
+                characters += cmd.Message.Length + (long)cmd.Creator.Length + cmd.CreatorType.Length;
+            }
+        }
+        foreach (var cmd in rawcmds)
+        {
+            var splitCount = 1L;
+            foreach (var c in cmd.Message) if (c == '\n') splitCount++;
+            count += splitCount;
+            characters += cmd.Message.Length + splitCount * (cmd.Creator.Length + (long)cmd.CreatorType.Length);
+            if (count > Metronome.MaxQueuedCommands || characters > Metronome.MaxQueuedCharacters)
+                throw new InvalidOperationException("Metronome queue limit exceeded.");
+        }
         var cmds = new List<Command>();
         rawcmds.ForEach(c =>
         {
             cmds.AddRange(c.Split("\n"));
         });
-        if (grouped)
+        if (grouped && cmds.Count > 0)
         {
             context.Metronome.Queue.Add(cmds);
         }
-        else
+        else if (!grouped)
         {
             cmds.ForEach(c =>
             {

@@ -7,6 +7,7 @@ namespace Hellclient.WebUI;
 
 public class WebsocketConnection : IConnection
 {
+    public const int MaxMessageBytes = 4 * 1024 * 1024;
     public WebsocketConnection(System.Net.WebSockets.WebSocket socket)
     {
         _socket = socket;
@@ -35,6 +36,17 @@ public class WebsocketConnection : IConnection
                     }
                     if (result.MessageType == WebSocketMessageType.Close)
                     {
+                        return;
+                    }
+                    if (ms.Length + result.Count > MaxMessageBytes)
+                    {
+                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                        try
+                        {
+                            await _socket.CloseOutputAsync(WebSocketCloseStatus.MessageTooBig, "Message too large", timeout.Token);
+                        }
+                        catch (OperationCanceledException) { _socket.Abort(); }
+                        catch (WebSocketException) { _socket.Abort(); }
                         return;
                     }
                     ms.Write(buffer.Span[..result.Count]);

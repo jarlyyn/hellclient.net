@@ -7,6 +7,7 @@ using Hellclient.World.Types;
 using WorldTimer = Hellclient.World.Types.Timer;
 using WorldQueue = Hellclient.World.Infras.Components.Queue;
 
+System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance);
 TestTimerIndexes();
 await TestQueueTimer();
 TestTelnetBuffer();

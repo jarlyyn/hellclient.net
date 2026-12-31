@@ -10,7 +10,7 @@ public partial class PythonScriptService
 {
     public void initMetronome(PythonEngineContext context)
     {
-        var m = new PyMetronome(context.World).ToPython();
+        using var m = new PyMetronome(context.World).ToPython();
         context.Scope.Set("Metronome", m);
     }
 }

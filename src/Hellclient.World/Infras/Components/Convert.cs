@@ -22,6 +22,9 @@ public interface IConvert
 }
 public class Convert : IConvert
 {
+    public const int MaxLineBytes = 1024 * 1024;
+    private const int RetainedBufferBytes = 64 * 1024;
+    private bool _discardingLine;
 
     public void SendPrompt()
     {
@@ -62,6 +65,13 @@ public class Convert : IConvert
     }
     public void AppendBuffer(byte data)
     {
+        if (_discardingLine) return;
+        if (_buffer.Count >= MaxLineBytes)
+        {
+            ClearBuffer();
+            _discardingLine = true;
+            return;
+        }
         _buffer.Add(data);
     }
     public void PublishPrompt()
@@ -71,12 +81,23 @@ public class Convert : IConvert
     {
         Style = null;
         LastAnsi = "";
-        _buffer.Clear();
+        ClearBuffer();
+        _discardingLine = false;
     }
     public void Publish()
     {
+        if (_discardingLine)
+        {
+            _discardingLine = false;
+            return;
+        }
         var data = CharsetUtil.ToUtf8(Charset, _buffer.ToArray());
-        _buffer.Clear();
+        ClearBuffer();
         AddAnsi(data);
+    }
+    private void ClearBuffer()
+    {
+        _buffer.Clear();
+        if (_buffer.Capacity > RetainedBufferBytes) _buffer.TrimExcess();
     }
 }

@@ -12,7 +12,7 @@ public partial class PythonScriptService
 {
     public void initUserinput(PythonEngineContext context)
     {
-        var m = new PyUserinput(context.World).Convert();
+        using var m = new PyUserinput(context.World).Convert();
         context.Scope.Set("Userinput", m);
     }
 }
