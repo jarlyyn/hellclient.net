@@ -107,7 +107,7 @@ public class MetronomeService : IMetronomeService
     }
     public bool discard(WorldContext context, bool force)
     {
-        var result = context.Metronome.Queue.Count;
+        var removed = false;
         var q = new List<List<Command>>();
         if (!force)
         {
@@ -116,10 +116,11 @@ public class MetronomeService : IMetronomeService
                 var c = new List<Command>();
                 cmds.ForEach(v =>
                 {
-                    if (!v.Locked)
+                    if (v.Locked)
                     {
                         c.Add(v);
                     }
+                    else removed = true;
                 });
                 if (c.Count > 0)
                 {
@@ -127,8 +128,9 @@ public class MetronomeService : IMetronomeService
                 }
             });
         }
+        else removed = context.Metronome.Queue.Any(group => group.Count > 0);
         context.Metronome.Queue = q;
-        return result != q.Count;
+        return removed;
     }
     public bool Discard(WorldContext context, bool force)
     {

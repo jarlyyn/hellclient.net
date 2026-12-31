@@ -23,6 +23,7 @@ await TestSwitchConnection();
 TestLineLimit();
 TestMetronomeLimit();
 await TestWebsocketLimit();
+await WebsocketSendRegression.Run();
 if (Environment.GetEnvironmentVariable("PYTHONNET_PYDLL") is { Length: > 0 } pythonDll)
     TestPython(pythonDll);
 else

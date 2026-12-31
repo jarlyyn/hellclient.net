@@ -10,6 +10,7 @@ using Hellclient.World.Cores;
 using Hellclient.World.Infras.Components;
 using Hellclient.World.Types;
 
+Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 var root = Path.Combine("/tmp/opencode", "hellclient-regression-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try
@@ -20,6 +21,9 @@ try
     var titan = new TitanService();
     await TestDeleteAndSave(context, titan, root);
     await TestBroadcast(context, titan);
+    await TestCreateWorld(deployment, logger);
+    await TestLockOrder(deployment, logger);
+    TestFocus(deployment, logger);
     TestConnectionReplacement();
     await TestCommandOrder(deployment, logger);
     Console.WriteLine("Core regression tests passed.");
@@ -73,6 +77,64 @@ static void TestConnectionReplacement()
     Check(!users.Identities.ContainsKey("user"), "current connection was not removed");
 }
 
+static async Task TestCreateWorld(Deployment deployment, TestLogger logger)
+{
+    var context = new TitanContext { Deployment = deployment, Logger = logger, WorldFactory = new TestWorldFactory() };
+    var titan = new TitanService();
+    var original = "existing world content";
+    var path = Path.Combine(deployment.WorldsPath, "existing.toml");
+    File.WriteAllText(path, original);
+    Check(titan.NewWorld(context, "existing") == null && File.ReadAllText(path) == original, "existing world file overwritten");
+    var attempts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => titan.NewWorld(context, "unique"))));
+    Check(attempts.Count(w => w != null) == 1, "duplicate world created concurrently");
+    Check(File.ReadAllText(Path.Combine(deployment.WorldsPath, "unique.toml")) == "unique", "new world not persisted");
+    Check(titan.NewWorld(context, "unique") == null, "open duplicate world accepted");
+    var prophet = new ProphetService(new UserPasswordRepo(Path.Combine(deployment.WorldsPath, "auth"))) { TitanService = titan };
+    var ctx = new ProphetContext { TitanContext = context, Deployment = deployment };
+    var errors = 0;
+    context.EventBus.MsgEvent += (_, msg) => { if (msg.Type == "createFail") errors++; };
+    var command = new SeparatedCommand { CommandData = Encoding.UTF8.GetBytes("{\"ID\":\"existing\",\"Host\":\"host\",\"Port\":\"23\",\"Charset\":\"utf8\"}") };
+    prophet.OnCmdCreateGame(ctx, new FakeConnection(), command);
+    Check(errors == 1 && File.ReadAllText(path) == original, "duplicate creation did not report failure");
+
+    var realContext = new TitanContext { Deployment = deployment, Logger = logger, WorldFactory = new WorldFactory(logger) };
+    var realWorld = titan.NewWorld(realContext, "real");
+    Check(realWorld != null && File.ReadAllText(Path.Combine(deployment.WorldsPath, "real.toml")).Length > 0, "real world creation failed");
+    titan.CloseWorld(realContext, "real");
+}
+
+static async Task TestLockOrder(Deployment deployment, TestLogger logger)
+{
+    var context = new TitanContext { Deployment = deployment, Logger = logger, WorldFactory = new TestWorldFactory() };
+    var titan = new TitanService();
+    var world = DispatchProxy.Create<IWorld, TestWorld>();
+    var fake = (TestWorld)(object)world;
+    fake.WorldId = "locked";
+    context.Worlds["locked"] = world;
+    await fake.Gate.WaitAsync();
+    try
+    {
+        fake.LockAccessed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sort = Task.Run(() => titan.DoSortClients(context, ["locked"]));
+        await fake.LockAccessed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var globalLock = Task.Run(() => { lock (context.Worlds) return true; });
+        Check(await globalLock.WaitAsync(TimeSpan.FromSeconds(3)), "sorting held global lock while waiting for world lock");
+        fake.Gate.Release();
+        await sort.WaitAsync(TimeSpan.FromSeconds(3));
+    }
+    finally { if (fake.Gate.CurrentCount == 0) fake.Gate.Release(); }
+}
+
+static void TestFocus(Deployment deployment, TestLogger logger)
+{
+    var context = new TitanContext { Deployment = deployment, Logger = logger, WorldFactory = new TestWorldFactory() };
+    var ctx = new ProphetContext { TitanContext = context, Deployment = deployment, Current = "old" };
+    var titan = DispatchProxy.Create<ITitanService, FocusTitan>();
+    var spy = (FocusTitan)(object)titan;
+    new ProphetService(new UserPasswordRepo(Path.Combine(deployment.WorldsPath, "auth"))) { TitanService = titan }.Change(ctx, "new");
+    Check(spy.Events.SequenceEqual(["leave:old", "focus:new"]) && ctx.Current == "new", "focus change notified wrong world");
+}
+
 static async Task TestCommandOrder(Deployment deployment, TestLogger logger)
 {
     var titan = new TitanContext { Deployment = deployment, Logger = logger, WorldFactory = new WorldFactory(logger) };
@@ -110,13 +172,14 @@ public class TestWorld : DispatchProxy
     public WorldEventBus Bus = new();
     public int Deleted;
     public int BroadcastCount;
+    public TaskCompletionSource? LockAccessed;
     public TaskCompletionSource Broadcast = new(TaskCreationOptions.RunContinuationsAsynchronously);
     protected override object? Invoke(MethodInfo? method, object?[]? args)
     {
         switch (method!.Name)
         {
             case "get_ID": return WorldId;
-            case "get_Lock": return Gate;
+            case "get_Lock": LockAccessed?.TrySetResult(); return Gate;
             case "get_EventBus": return Bus;
             case "GetTrigger": return new Trigger { ID = "item", byuser = true };
             case "GetAlias": var alias = new Alias { ID = "item" }; alias.SetByUser(true); return alias;
@@ -125,8 +188,30 @@ public class TestWorld : DispatchProxy
             case "GetAutoSave": return true;
             case "DoEncode": return WorldId;
             case "DoSendBroadcastToScript": Interlocked.Increment(ref BroadcastCount); Broadcast.TrySetResult(); return null;
+            case "SetPosition": return null;
             default: throw new NotSupportedException(method.Name);
         }
+    }
+}
+
+public class FocusTitan : DispatchProxy
+{
+    public List<string> Events = [];
+    protected override object? Invoke(MethodInfo? method, object?[]? args)
+    {
+        if (method!.Name == "LoseFocus") Events.Add("leave:" + args![1]);
+        if (method.Name == "Focus") Events.Add("focus:" + args![1]);
+        return null;
+    }
+}
+
+class TestWorldFactory : IWorldFactory
+{
+    public IWorld CreateWorld(string id, WorldPaths paths)
+    {
+        var world = DispatchProxy.Create<IWorld, TestWorld>();
+        ((TestWorld)(object)world).WorldId = id;
+        return world;
     }
 }
 

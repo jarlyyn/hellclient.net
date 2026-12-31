@@ -15,6 +15,7 @@ static class TelnetRegressionTests
         await TestCompression();
         await TestSocks();
         await TestSocksAuthentication();
+        await TestReconnectWhileOldReaderBlocked();
     }
 
     private static void TestCompressedPrefix()
@@ -35,13 +36,14 @@ static class TelnetRegressionTests
     private static void TestSingleByteCommands()
     {
         var client = new Telnet { Logger = _ => { } };
-        var onByte = typeof(Telnet).GetMethod("OnByte", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var onByte = typeof(Telnet).GetMethod("ProcessByte", BindingFlags.NonPublic | BindingFlags.Instance)!;
+        var parser = Activator.CreateInstance(typeof(Telnet).GetNestedType("ParserState", BindingFlags.NonPublic)!, [new List<byte>()])!;
         var commands = new List<TelnetCommand>();
         var data = new List<byte>();
         client.OnCommandReceived += (_, command) => commands.Add(command);
         client.OnDataReceived += (_, value) => data.Add(value);
         foreach (var b in new byte[] { 255, TelnetCommand.CmdEndOfRecord, (byte)'x', 255, TelnetCommand.CmdWill, 1 })
-            onByte.Invoke(client, [b]);
+            onByte.Invoke(client, [parser, b]);
         Check(data.SequenceEqual([(byte)'x']), "single byte command consumed data");
         Check(commands.Count == 2 && commands[0].Command == TelnetCommand.CmdEndOfRecord && commands[0].Data.Length == 0 &&
               commands[1].Command == TelnetCommand.CmdWill && commands[1].Data.SequenceEqual([(byte)1]), "telnet command parsing");
@@ -157,6 +159,40 @@ static class TelnetRegressionTests
             Check(Encoding.ASCII.GetString(received.ToArray()) == "x\n", "SOCKS domain reply leaked into game data");
         }
         finally { client.Disconnect(); }
+    }
+
+    private static async Task TestReconnectWhileOldReaderBlocked()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var releaseOld = new ManualResetEventSlim();
+        var oldStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var newData = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var disconnected = 0;
+        var client = new Telnet { Logger = _ => { } };
+        client.OnDataReceived += (_, b) =>
+        {
+            if (b == (byte)'a') { oldStarted.TrySetResult(); releaseOld.Wait(TimeSpan.FromSeconds(5)); }
+            if (b == (byte)'b') newData.TrySetResult();
+        };
+        client.OnDisconnected += (_, _) => Interlocked.Increment(ref disconnected);
+        try
+        {
+            client.Connect("127.0.0.1", port, "", "", 0, "", "");
+            using var oldPeer = await listener.AcceptTcpClientAsync();
+            await oldPeer.GetStream().WriteAsync(new byte[] { (byte)'a', 255 });
+            await oldStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            client.Connect("127.0.0.1", port, "", "", 0, "", "");
+            using var newPeer = await listener.AcceptTcpClientAsync();
+            await newPeer.GetStream().WriteAsync(new byte[] { (byte)'b' });
+            await newData.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Check(client.IsConnected() && disconnected == 1, "replacement connection was affected by old reader");
+            releaseOld.Set();
+            await Task.Delay(100);
+            Check(client.IsConnected() && disconnected == 1, "old reader reported a stale disconnect");
+        }
+        finally { releaseOld.Set(); client.Disconnect(); }
     }
 
     private static void Check(bool condition, string message)

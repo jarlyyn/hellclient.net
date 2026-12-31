@@ -173,56 +173,63 @@ public class Telnet : IMudConnection
     public const int StatusSbIac = 4;
     private const int StatusSbDiscard = 5;
     private const int StatusSbDiscardIac = 6;
-    private TelnetClient _client { get; set; } = new TelnetClient();
-    private CancellationTokenSource _cts = new CancellationTokenSource();
+    private readonly object _connectionLock = new();
+    private readonly object _stateLock = new();
+    private ConnectionSession? _session;
+    private long _generation;
     public string Host { get; set; } = "";
     public int Port { get; set; } = 0;
-    private List<byte> _buffer = new();
-    private int status = StatusNormal;
-    private byte currentcmd = 0;
+    private sealed class ParserState(List<byte> buffer)
+    {
+        public readonly List<byte> Buffer = buffer;
+        public int Status;
+        public byte CurrentCommand;
+        public bool Compressed;
+    }
+    private sealed class ConnectionSession
+    {
+        public ConnectionSession(TelnetClient client, NetworkStream stream)
+        {
+            Client = client;
+            Stream = stream;
+            Token = Cancellation.Token;
+        }
+        public readonly TelnetClient Client;
+        public readonly NetworkStream Stream;
+        public readonly CancellationTokenSource Cancellation = new();
+        public readonly CancellationToken Token;
+        public readonly ParserState Parser = new(new List<byte>());
+        public long Generation;
+    }
     public required Action<Exception> Logger;
     public EventHandler<byte>? OnDataReceived { get; set; }
     public EventHandler<TelnetCommand>? OnCommandReceived { get; set; }
 
     public EventHandler? OnDisconnected { get; set; }
     public EventHandler? OnConnected { get; set; }
-    private bool Compressed = false;
-    private void reset()
-    {
-        Compressed = false;
-        _buffer.Clear();
-        status = StatusNormal;
-    }
     private void Publish(byte data)
     {
         OnDataReceived?.Invoke(this, data);
     }
-    private void StartCompress()
+    private static void AppendSubnegotiationByte(ParserState parser, byte data)
     {
-        if (!Compressed)
+        if (parser.Buffer.Count >= DefaultBufferSize)
         {
-            Compressed = true;
-        }
-    }
-    private void AppendSubnegotiationByte(byte data)
-    {
-        if (_buffer.Count >= DefaultBufferSize)
-        {
-            _buffer.Clear();
-            status = StatusSbDiscard;
+            parser.Buffer.Clear();
+            parser.Status = StatusSbDiscard;
             return;
         }
-        _buffer.Add(data);
-        status = StatusSb;
+        parser.Buffer.Add(data);
+        parser.Status = StatusSb;
     }
-    private void OnByte(byte data)
+    private void ProcessByte(ParserState parser, byte data)
     {
-        switch (status)
+        switch (parser.Status)
         {
             case StatusNormal:
                 if (data == TelnetCommand.CmdIAC)
                 {
-                    status = StatusIAC;
+                    parser.Status = StatusIAC;
                 }
                 else
                 {
@@ -232,7 +239,7 @@ public class Telnet : IMudConnection
             case StatusIAC:
                 if (data == TelnetCommand.CmdIAC)
                 {
-                    status = StatusNormal;
+                    parser.Status = StatusNormal;
                     Publish(data);
                 }
                 else
@@ -240,178 +247,183 @@ public class Telnet : IMudConnection
                     switch (data)
                     {
                         case TelnetCommand.CmdSubnegotiation:
-                            status = StatusSb;
+                            parser.Status = StatusSb;
                             break;
                         case TelnetCommand.CmdDo:
                         case TelnetCommand.CmdDont:
                         case TelnetCommand.CmdWill:
                         case TelnetCommand.CmdWont:
-                            currentcmd = data;
-                            status = StatusCmd;
+                            parser.CurrentCommand = data;
+                            parser.Status = StatusCmd;
                             break;
                         default:
-                            status = StatusNormal;
+                            parser.Status = StatusNormal;
                             OnCommandReceived?.Invoke(this, new TelnetCommand(data, []));
                             break;
                     }
                 }
                 return;
             case StatusCmd:
-                status = StatusNormal;
-                OnCommandReceived?.Invoke(this, new TelnetCommand(currentcmd, [data]));
+                parser.Status = StatusNormal;
+                OnCommandReceived?.Invoke(this, new TelnetCommand(parser.CurrentCommand, [data]));
                 return;
             case StatusSb:
                 if (data == 0xFF) // IAC
                 {
-                    status = StatusSbIac;
+                    parser.Status = StatusSbIac;
                 }
                 else
                 {
-                    AppendSubnegotiationByte(data);
+                    AppendSubnegotiationByte(parser, data);
                 }
                 return;
             case StatusSbIac:
                 if (data == 0xFF) // IAC
                 {
-                    AppendSubnegotiationByte(data);
+                    AppendSubnegotiationByte(parser, data);
                 }
                 else if (data == TelnetCommand.CmdEndSubnegotiation)
                 {
-                    var content = _buffer.ToArray();
+                    var content = parser.Buffer.ToArray();
                     OnCommandReceived?.Invoke(this, new TelnetCommand(TelnetCommand.CmdSubnegotiation, content));
-                    _buffer.Clear();
-                    status = StatusNormal;
+                    parser.Buffer.Clear();
+                    parser.Status = StatusNormal;
                     if (content.Length == 1 && content[0] == TelnetCommand.CmdMCCP2)
                     {
-                        StartCompress();
+                        parser.Compressed = true;
                     }
                 }
                 else
                 {
-                    _buffer.Clear();
-                    status = StatusNormal;
+                    parser.Buffer.Clear();
+                    parser.Status = StatusNormal;
                 }
                 return;
             case StatusSbDiscard:
                 if (data == TelnetCommand.CmdIAC)
                 {
-                    status = StatusSbDiscardIac;
+                    parser.Status = StatusSbDiscardIac;
                 }
                 return;
             case StatusSbDiscardIac:
-                status = data == TelnetCommand.CmdEndSubnegotiation ? StatusNormal : StatusSbDiscard;
+                parser.Status = data == TelnetCommand.CmdEndSubnegotiation ? StatusNormal : StatusSbDiscard;
                 return;
         }
     }
-    private void Connected()
+    private bool IsCurrent(ConnectionSession session)
     {
-        reset();
-        OnConnected?.Invoke(this, EventArgs.Empty);
+        lock (_stateLock) return ReferenceEquals(_session, session);
     }
-    private void Disconnected()
+    private async Task listen(ConnectionSession session)
     {
-        OnDisconnected?.Invoke(this, EventArgs.Empty);
-    }
-    private Stream? DataStream = null;
-    private async Task listen()
-    {
-        _cts = new CancellationTokenSource();
-        using (NetworkStream rawstream = _client.GetStream())
+        Stream dataStream = session.Stream;
+        var parser = session.Parser;
+        try
         {
-            DataStream = rawstream;
             byte[] buffer = new byte[DefaultBufferSize];
-            try
+            while (!session.Token.IsCancellationRequested && IsCurrent(session))
             {
-                while (_client.Connected)
+                int bytesRead = await dataStream.ReadAsync(buffer, session.Token);
+                if (bytesRead == 0) break;
+                var currentCompressed = parser.Compressed;
+                for (int i = 0; i < bytesRead && IsCurrent(session); i++)
                 {
-                    int bytesRead = await DataStream.ReadAsync(buffer, 0, buffer.Length);
-
-
-                    if (bytesRead == 0)
+                    ProcessByte(parser, buffer[i]);
+                    if (currentCompressed != parser.Compressed)
                     {
+                        var prefix = buffer.AsMemory(i + 1, bytesRead - i - 1).ToArray();
+                        dataStream = new ZLibStream(new PrefixReadStream(prefix, session.Stream), CompressionMode.Decompress);
                         break;
                     }
-                    var currentCompressed = Compressed;
-                    for (int i = 0; i < bytesRead; i++)
-                    {
-                        OnByte(buffer[i]);
-                        if (currentCompressed != Compressed)
-                        {
-                            var prefix = buffer.AsMemory(i + 1, bytesRead - i - 1).ToArray();
-                            DataStream = new ZLibStream(new PrefixReadStream(prefix, rawstream), CompressionMode.Decompress);
-                            break;
-                        }
-
-                    }
-
                 }
             }
-            catch (IOException)
+        }
+        catch (OperationCanceledException) when (session.Token.IsCancellationRequested) { }
+        catch (IOException) { }
+        catch (ObjectDisposedException) when (session.Token.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            if (IsCurrent(session)) Logger(ex);
+        }
+        finally
+        {
+            bool notify;
+            lock (_stateLock)
             {
-                _cts.Cancel();
-                return;
+                notify = ReferenceEquals(_session, session);
+                if (notify) _session = null;
             }
-            catch (Exception ex)
+            dataStream.Dispose();
+            session.Client.Dispose();
+            session.Cancellation.Dispose();
+            if (notify)
             {
-                Logger(ex);
-                _cts.Cancel();
-                return;
-            }
-            finally
-            {
-                Disconnected();
+                lock (_stateLock) notify = _session == null && _generation == session.Generation;
+                if (notify) OnDisconnected?.Invoke(this, EventArgs.Empty);
             }
         }
-
     }
     public void Connect(string host, int port, string proxytype, string proxyhost, int proxyport, string proxyusername, string proxypassword)
     {
-        Host = host;
-        Port = port;
-        Disconnect();
-        _client = new TelnetClient();
-        if (proxytype != "")
+        lock (_connectionLock)
         {
-            var pt = proxytype.ToLower();
-            if (pt != "socks5" && pt != "socks")
+            Host = host;
+            Port = port;
+            Disconnect();
+            var client = new TelnetClient();
+            try
             {
-                throw new NotSupportedException("Only SOCKS5 proxy is supported.");
+                if (proxytype != "")
+                {
+                    var pt = proxytype.ToLowerInvariant();
+                    if (pt != "socks5" && pt != "socks")
+                        throw new NotSupportedException("Only SOCKS5 proxy is supported.");
+                    client.ProxyHost = proxyhost;
+                    client.ProxyPort = proxyport;
+                    client.ProxyUser = proxyusername;
+                    client.ProxyPassword = proxypassword;
+                }
+                client.Connect(host, port);
+                var session = new ConnectionSession(client, client.GetStream());
+                lock (_stateLock)
+                {
+                    session.Generation = ++_generation;
+                    _session = session;
+                }
+                try { OnConnected?.Invoke(this, EventArgs.Empty); }
+                catch { Disconnect(); throw; }
+                finally { _ = Task.Run(() => listen(session)); }
             }
-            _client.ProxyHost = proxyhost;
-            _client.ProxyPort = proxyport;
-            _client.ProxyUser = proxyusername;
-            _client.ProxyPassword = proxypassword;
+            catch { client.Dispose(); throw; }
         }
-        _client.Connect(host, port);
-        Connected();
-        Task.Run(async () => await listen());
     }
     public void Disconnect()
     {
-        if (_client.Connected)
+        lock (_connectionLock)
         {
-            _cts.Cancel();
-            _client.Close();
-            _client.Dispose();
-            if (Compressed && DataStream is ZLibStream)
+            ConnectionSession? session;
+            lock (_stateLock)
             {
-                Compressed = false;
-                (DataStream as ZLibStream)?.Dispose();
-                DataStream = null;
+                session = _session;
+                _session = null;
+                if (session != null) _generation++;
+                session?.Cancellation.Cancel();
             }
+            if (session == null) return;
+            session.Client.Dispose();
+            OnDisconnected?.Invoke(this, EventArgs.Empty);
         }
     }
 
     public async Task Send(byte[] data)
     {
-        if (_client.Connected)
-        {
-            await _client.GetStream().WriteAsync(data, 0, data.Length);
-        }
+        ConnectionSession? session;
+        lock (_stateLock) session = _session;
+        if (session != null) await session.Stream.WriteAsync(data, session.Token);
     }
     public bool IsConnected()
     {
-        return _client.Connected;
+        lock (_stateLock) return _session?.Client.Connected ?? false;
     }
     public async Task SendTelnetCommand(TelnetCommand command)
     {

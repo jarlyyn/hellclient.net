@@ -15,6 +15,8 @@ public class WebsocketConnection : IConnection
     }
     private string id { get; init; }
     private System.Net.WebSockets.WebSocket _socket { init; get; }
+    private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private int _closed;
     public async Task Run()
     {
         var buffer = new Memory<byte>(new byte[4096]);
@@ -40,13 +42,7 @@ public class WebsocketConnection : IConnection
                     }
                     if (ms.Length + result.Count > MaxMessageBytes)
                     {
-                        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                        try
-                        {
-                            await _socket.CloseOutputAsync(WebSocketCloseStatus.MessageTooBig, "Message too large", timeout.Token);
-                        }
-                        catch (OperationCanceledException) { _socket.Abort(); }
-                        catch (WebSocketException) { _socket.Abort(); }
+                        await CloseOutput(WebSocketCloseStatus.MessageTooBig, "Message too large");
                         return;
                     }
                     ms.Write(buffer.Span[..result.Count]);
@@ -63,26 +59,44 @@ public class WebsocketConnection : IConnection
     }
     public async Task Close()
     {
+        if (Interlocked.Exchange(ref _closed, 1) != 0) return;
         OnClose?.Invoke(this, EventArgs.Empty);
-        if (_socket.State == WebSocketState.Open)
+        await CloseOutput(WebSocketCloseStatus.NormalClosure, "");
+    }
+    private async Task CloseOutput(WebSocketCloseStatus status, string description)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        try
         {
-            await _socket.CloseAsync(WebSocketCloseStatus.NormalClosure,
-                "",
-                System.Threading.CancellationToken.None);
+            await _sendLock.WaitAsync(timeout.Token);
+            try
+            {
+                if (_socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
+                    await _socket.CloseOutputAsync(status, description, timeout.Token);
+            }
+            finally { _sendLock.Release(); }
         }
+        catch (OperationCanceledException) { _socket.Abort(); }
+        catch (WebSocketException) { _socket.Abort(); }
+        catch (ObjectDisposedException) { }
     }
     public async Task Send(byte[] data)
     {
         try
         {
-            await _socket.SendAsync(
-                new ArraySegment<byte>(data, 0, data.Count()),
-                System.Net.WebSockets.WebSocketMessageType.Text,
-                true,
-                System.Threading.CancellationToken.None);
+            await _sendLock.WaitAsync();
+            try
+            {
+                if (Volatile.Read(ref _closed) != 0 || _socket.State != WebSocketState.Open) return;
+                await _socket.SendAsync(new ArraySegment<byte>(data), WebSocketMessageType.Text, true, CancellationToken.None);
+            }
+            finally { _sendLock.Release(); }
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException)
         {
+            if (Volatile.Read(ref _closed) == 0)
+                Console.Error.WriteLine($"WebSocket send failed: {ex.Message}");
+            _socket.Abort();
         }
 
 

@@ -11,6 +11,7 @@ System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Inst
 TestTimerIndexes();
 await TestQueueTimer();
 TestTelnetBuffer();
+QueueRegressionTests.Run();
 await TelnetRegressionTests.Run();
 Console.WriteLine("All regression tests passed.");
 
@@ -76,13 +77,14 @@ static async Task TestQueueTimer()
 static void TestTelnetBuffer()
 {
     var telnet = new Telnet { Logger = _ => { } };
-    var onByte = typeof(Telnet).GetMethod("OnByte", BindingFlags.NonPublic | BindingFlags.Instance)!;
-    var buffer = (List<byte>)typeof(Telnet).GetField("_buffer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(telnet)!;
+    var onByte = typeof(Telnet).GetMethod("ProcessByte", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    var buffer = new List<byte>();
+    var parser = Activator.CreateInstance(typeof(Telnet).GetNestedType("ParserState", BindingFlags.NonPublic)!, [buffer])!;
     var commands = new List<TelnetCommand>();
     var data = new List<byte>();
     telnet.OnCommandReceived += (_, command) => commands.Add(command);
     telnet.OnDataReceived += (_, value) => data.Add(value);
-    void Feed(byte value) => onByte.Invoke(telnet, [value]);
+    void Feed(byte value) => onByte.Invoke(telnet, [parser, value]);
     void Begin() { Feed(TelnetCommand.CmdIAC); Feed(TelnetCommand.CmdSubnegotiation); }
     void End() { Feed(TelnetCommand.CmdIAC); Feed(TelnetCommand.CmdEndSubnegotiation); }
 

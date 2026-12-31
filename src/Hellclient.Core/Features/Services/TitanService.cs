@@ -139,16 +139,33 @@ public class TitanService : ITitanService
     {
         lock (context.Worlds)
         {
-            var world = _find(context, id);
-            if (world != null)
+            if (context.Worlds.ContainsKey(id))
             {
+                return null;
+            }
+            var path = GetWorldPath(context, id);
+            FileStream file;
+            try { file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None); }
+            catch (IOException) when (File.Exists(path)) { return null; }
+            IWorld? world = null;
+            try
+            {
+                world = context.WorldFactory.CreateWorld(id, createPaths(context, id));
+                var data = Encoding.UTF8.GetBytes(world.DoEncode());
+                using (file) file.Write(data);
+                InstallTo(context, world);
+                context.Worlds[id] = world;
+                world.EventBus.ReadyEvent?.Invoke(this, EventArgs.Empty);
                 return world;
             }
-            world = context.WorldFactory.CreateWorld(id, createPaths(context, id));
-            InstallTo(context, world!);
-            context.Worlds[id] = world!;
-            world.EventBus.ReadyEvent?.Invoke(this, EventArgs.Empty);
-            return world;
+            catch
+            {
+                file.Dispose();
+                context.Worlds.Remove(id);
+                if (world != null) { RemoveFrom(context, world); world.Dispose(); }
+                File.Delete(path);
+                throw;
+            }
         }
     }
     public void Destory(TitanContext context, IWorld world)
@@ -503,7 +520,7 @@ public class TitanService : ITitanService
             w.Lock.Wait();
             try
             {
-                SaveWorld(context, id);
+                saveWorld(context, w, false);
             }
             catch (Exception ex)
             {
@@ -762,7 +779,7 @@ public class TitanService : ITitanService
             w.Lock.Wait();
             try
             {
-                AutoSaveWorld(context, id);
+                saveWorld(context, w, true);
             }
             finally
             {
@@ -1326,31 +1343,25 @@ public class TitanService : ITitanService
     }
     public void DoSortClients(TitanContext context, List<string> order)
     {
-        lock (context.Worlds)
+        KeyValuePair<string, IWorld>[] worlds;
+        lock (context.Worlds) worlds = context.Worlds.ToArray();
+        var ordermap = new Dictionary<string, int>();
+        int max = Math.Max(order.Count, worlds.Length);
+        for (int k = 0; k < order.Count; k++)
         {
-            var ordermap = new Dictionary<string, int>();
-            int max = order.Count;
-            int maxword = context.Worlds.Count;
-            if (maxword > max)
+            var v = order[k];
+            ordermap[v] = k - max;
+        }
+        foreach (var kvp in worlds)
+        {
+            kvp.Value.Lock.Wait();
+            try
             {
-                max = maxword;
+                kvp.Value.SetPosition(ordermap[kvp.Key]);
             }
-            for (int k = 0; k < order.Count; k++)
+            finally
             {
-                var v = order[k];
-                ordermap[v] = k - max;
-            }
-            foreach (var kvp in context.Worlds)
-            {
-                kvp.Value.Lock.Wait();
-                try
-                {
-                    kvp.Value.SetPosition(ordermap[kvp.Key]);
-                }
-                finally
-                {
-                    kvp.Value.Lock.Release();
-                }
+                kvp.Value.Lock.Release();
             }
         }
     }
@@ -1475,7 +1486,7 @@ public class TitanService : ITitanService
         {
 
             w.DeleteParam(name);
-            AutoSaveWorld(context, id);
+            saveWorld(context, w, true);
             MsgHelper.PublishParamDeleted(context.EventBus, id, name);
         }
         finally
@@ -1496,7 +1507,7 @@ public class TitanService : ITitanService
         {
             w.SetParam(name, value);
             MsgHelper.PublishParamUpdated(context.EventBus, id, name);
-            AutoSaveWorld(context, id);
+            saveWorld(context, w, true);
         }
         finally
         {
@@ -1516,7 +1527,7 @@ public class TitanService : ITitanService
         {
             w.SetParamComment(name, value);
             MsgHelper.PublishParamUpdated(context.EventBus, id, name);
-            AutoSaveWorld(context, id);
+            saveWorld(context, w, true);
         }
         finally
         {
@@ -1727,26 +1738,23 @@ public class TitanService : ITitanService
 
         var result = new List<string>();
         var resultmap = new Dictionary<string, bool> { };
-        lock (context.Worlds)
+        IWorld[] worlds;
+        lock (context.Worlds) worlds = context.Worlds.Values.ToArray();
+        foreach (var w in worlds)
         {
-            foreach (var w in context.Worlds.ToList().Select(kv => kv.Value))
+            w.Lock.Wait();
+            try
             {
-                w.Lock.Wait();
-                try
+                var sid = w.GetScriptID();
+                if (!resultmap.ContainsKey(sid))
                 {
-                    var sid = w.GetScriptID();
-
-
-                    if (!resultmap.ContainsKey(sid))
-                    {
-                        resultmap[sid] = true;
-                        result.Add(sid);
-                    }
+                    resultmap[sid] = true;
+                    result.Add(sid);
                 }
-                finally
-                {
-                    w.Lock.Release();
-                }
+            }
+            finally
+            {
+                w.Lock.Release();
             }
         }
         var bcs = new BatchCommandScripts();
@@ -1776,30 +1784,29 @@ public class TitanService : ITitanService
 
     public void HandleBatchCommand(TitanContext context, World.Types.BatchCommand bc)
     {
-        lock (context.Worlds)
+        IWorld[] worlds;
+        lock (context.Worlds) worlds = context.Worlds.Values.ToArray();
+        foreach (var w in worlds)
         {
-            foreach (var w in context.Worlds.Values)
+            w.Lock.Wait();
+            try
             {
-                w.Lock.Wait();
-                try
+                if (!w.GetIgnoreBatchCommand())
                 {
-                    if (!w.GetIgnoreBatchCommand())
+                    var scriptid = w.GetScriptID();
+                    foreach (var bcsid in bc.Scripts)
                     {
-                        var scriptid = w.GetScriptID();
-                        foreach (var bcsid in bc.Scripts)
+                        if (bcsid == "" || bcsid == scriptid)
                         {
-                            if (bcsid == "" || bcsid == scriptid)
-                            {
-                                w.DoExecute(bc.Command);
-                                break;
-                            }
+                            w.DoExecute(bc.Command);
+                            break;
                         }
                     }
                 }
-                finally
-                {
-                    w.Lock.Release();
-                }
+            }
+            finally
+            {
+                w.Lock.Release();
             }
         }
     }

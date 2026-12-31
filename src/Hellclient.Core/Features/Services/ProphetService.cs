@@ -135,7 +135,7 @@ public class ProphetService : IProphetService
     }
     public void Change(ProphetContext ctx, string roomid)
     {
-        onLeave(ctx, roomid);
+        onLeave(ctx, ctx.Current);
         ctx.Current = roomid;
         onCurrent(ctx, roomid);
         TitanService.ExecClients(ctx.TitanContext);
@@ -231,6 +231,7 @@ public class ProphetService : IProphetService
         var w = TitanService.NewWorld(ctx.TitanContext, form.ID);
         if (w == null)
         {
+            TitanService.OnCreateFail(ctx.TitanContext, FormHelper.CreateGameFailErrors);
             return;
         }
         w.SetHost(form.Host);

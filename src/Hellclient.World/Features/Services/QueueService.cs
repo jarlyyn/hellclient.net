@@ -39,7 +39,6 @@ public class QueueService : IQueueService
     }
     public int Flush(WorldContext context, bool force)
     {
-        context.Queue.List.Clear();
         int l = 0;
         if (force)
         {
@@ -74,7 +73,7 @@ public class QueueService : IQueueService
         var cmds = cmd.Split("\n");
         foreach (var c in cmds)
         {
-            context.Queue.List.Add(cmd);
+            context.Queue.List.Add(c);
         }
         if (!context.Queue.Pending)
         {
@@ -109,14 +108,15 @@ public class QueueService : IQueueService
     }
     private void send(WorldContext context)
     {
-        if (context.Queue.List.Count != 0)
+        while (context.Queue.List.Count != 0)
         {
             var cmd = context.Queue.List[0];
             context.Queue.List.RemoveAt(0);
             MetronomeService.Send(context, cmd);
-            if (context.Queue.List.Count != 0)
+            if (context.Queue.List.Count != 0 && context.Config.Data.QueueDelay > 0)
             {
                 delay(context);
+                return;
             }
         }
     }
