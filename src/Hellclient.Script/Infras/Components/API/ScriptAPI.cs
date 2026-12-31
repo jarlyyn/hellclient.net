@@ -675,9 +675,12 @@ public class ScriptAPI(IWorld world)
         trigger.KeepEvaluating = (flags & Trigger.TriggerFlagKeepEvaluating) != 0;
         trigger.IgnoreCase = (flags & Trigger.TriggerFlagIgnoreCase) != 0;
         trigger.OmitFromLog = (flags & Trigger.TriggerFlagOmitFromLog) != 0;
+        trigger.OmitFromOutput = (flags & Trigger.TriggerFlagOmitFromOutput) != 0;
         trigger.Regexp = (flags & Trigger.TriggerFlagRegularExpression) != 0;
         trigger.ExpandVariables = (flags & Trigger.TriggerFlagExpandVariables) != 0;
         trigger.Temporary = (flags & Trigger.TriggerFlagTemporary) != 0;
+        trigger.WildcardLowerCase = (flags & Trigger.TriggerFlagLowercaseWildcard) != 0;
+        trigger.OneShot = (flags & Trigger.TriggerFlagOneShot) != 0;
         trigger.SetByUser(false);
         var ok = World.AddTrigger(trigger, (flags & Trigger.TriggerFlagReplace) != 0);
         if (!ok)
@@ -706,9 +709,12 @@ public class ScriptAPI(IWorld world)
         trigger.KeepEvaluating = (flags & Trigger.TriggerFlagKeepEvaluating) != 0;
         trigger.IgnoreCase = (flags & Trigger.TriggerFlagIgnoreCase) != 0;
         trigger.OmitFromLog = (flags & Trigger.TriggerFlagOmitFromLog) != 0;
+        trigger.OmitFromOutput = (flags & Trigger.TriggerFlagOmitFromOutput) != 0;
         trigger.Regexp = (flags & Trigger.TriggerFlagRegularExpression) != 0;
         trigger.ExpandVariables = (flags & Trigger.TriggerFlagExpandVariables) != 0;
         trigger.Temporary = (flags & Trigger.TriggerFlagTemporary) != 0;
+        trigger.WildcardLowerCase = (flags & Trigger.TriggerFlagLowercaseWildcard) != 0;
+        trigger.OneShot = (flags & Trigger.TriggerFlagOneShot) != 0;
         trigger.SetByUser(false);
         var ok = World.AddTrigger(trigger, (flags & Trigger.TriggerFlagReplace) != 0);
         if (!ok)
