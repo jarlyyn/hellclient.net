@@ -7,19 +7,35 @@ namespace Hellclient.Core.Cores;
 
 public partial class Prophet
 {
+    private bool _started;
     public void Init()
     {
         initAdapter();
         initHandlers();
         Context.TitanContext.EventBus.MsgEvent += (sender, msg) => ProphetService.Publish(Context, msg);
         ProphetService.LoadAuth(Context);
-        ProphetService.Start(Context);
+        Start();
     }
 
     public required ProphetContext Context { private get; init; }
     public Rooms Rooms { get => Context.Rooms; }
 
     public required IProphetService ProphetService { private get; init; }
+
+    public void Start()
+    {
+        if (_started) return;
+        _started = true;
+        ProphetService.Start(Context);
+    }
+
+    public async Task Stop()
+    {
+        _started = false;
+        Context.TitanContext.HellSwitch.OnGlobalMessage = null;
+        Context.TitanContext.HellSwitch.OnSwitchStatusChange = null;
+        await Context.TitanContext.HellSwitch.Stop();
+    }
 
     public void Enter(IConnection conn) => ProphetService.Enter(Context, conn);
 

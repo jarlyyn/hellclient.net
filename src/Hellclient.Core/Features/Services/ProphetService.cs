@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Hellclient.Core.Features.States;
 using Hellclient.Core.Types;
 using Hellclient.Core.Infras.Components;
@@ -141,12 +142,21 @@ public class ProphetService : IProphetService
     }
     public void Enter(ProphetContext ctx, IConnection conn)
     {
-        conn.OnClose += (sender, e) => Task.Run(() => OnClose(ctx, conn));
-        conn.OnMessage += (sender, e) => Task.Run(() => ctx.Handlers.Exec(new ConnectionMessage()
+        var messages = Channel.CreateUnbounded<byte[]>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        _ = Task.Run(async () =>
         {
-            Connection = conn,
-            Message = e,
-        }));
+            await foreach (var data in messages.Reader.ReadAllAsync())
+            {
+                try { ctx.Handlers.Exec(new ConnectionMessage { Connection = conn, Message = data }); }
+                catch (Exception ex) { ctx.TitanContext.Logger.Log($"Command processing failed: {ex}"); }
+            }
+        });
+        conn.OnClose += (sender, e) =>
+        {
+            messages.Writer.TryComplete();
+            OnClose(ctx, conn);
+        };
+        conn.OnMessage += (sender, e) => messages.Writer.TryWrite(e);
         ctx.Users.Login("user", conn);
         OnOpen(ctx, conn);
     }

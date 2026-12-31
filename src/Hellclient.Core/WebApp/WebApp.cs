@@ -27,8 +27,16 @@ public class WebApp
         {
             var app = BuildApp();
             App = app;
-            OnInit?.Invoke(this, app);
-            await app.RunAsync(ListenAddress);
+            try
+            {
+                Prophet.Start();
+                OnInit?.Invoke(this, app);
+                await app.RunAsync(ListenAddress);
+            }
+            finally
+            {
+                await Prophet.Stop();
+            }
         }
     }
     public void Stop()

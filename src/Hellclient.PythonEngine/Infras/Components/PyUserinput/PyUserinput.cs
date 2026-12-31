@@ -111,27 +111,27 @@ public class PyUserinput(IWorld world)
     {
 #pragma warning disable CS8974 // 将方法组转换为非委托类型
         var result = (new Userinput()).ToPython();
-        result.SetAttr("HideAll", PyObject.FromManagedObject(HideAll));
-        result.SetAttr("Prompt", PyObject.FromManagedObject(Prompt));
-        result.SetAttr("Confirm", PyObject.FromManagedObject(Confirm));
-        result.SetAttr("Alert", PyObject.FromManagedObject(Alert));
-        result.SetAttr("Popup", PyObject.FromManagedObject(Popup));
-        result.SetAttr("Note", PyObject.FromManagedObject(Note));
-        result.SetAttr("Custom", PyObject.FromManagedObject(Custom));
-        result.SetAttr("NewList", PyObject.FromManagedObject(NewList));
-        result.SetAttr("NewDatagrid", PyObject.FromManagedObject(NewDatagrid));
-        result.SetAttr("NewVisualPrompt", PyObject.FromManagedObject(NewVisualPrompt));
+        result.SetOwnedAttr("HideAll", PyObject.FromManagedObject(HideAll));
+        result.SetOwnedAttr("Prompt", PyObject.FromManagedObject(Prompt));
+        result.SetOwnedAttr("Confirm", PyObject.FromManagedObject(Confirm));
+        result.SetOwnedAttr("Alert", PyObject.FromManagedObject(Alert));
+        result.SetOwnedAttr("Popup", PyObject.FromManagedObject(Popup));
+        result.SetOwnedAttr("Note", PyObject.FromManagedObject(Note));
+        result.SetOwnedAttr("Custom", PyObject.FromManagedObject(Custom));
+        result.SetOwnedAttr("NewList", PyObject.FromManagedObject(NewList));
+        result.SetOwnedAttr("NewDatagrid", PyObject.FromManagedObject(NewDatagrid));
+        result.SetOwnedAttr("NewVisualPrompt", PyObject.FromManagedObject(NewVisualPrompt));
 
-        result.SetAttr("hideall", PyObject.FromManagedObject(HideAll));
-        result.SetAttr("prompt", PyObject.FromManagedObject(Prompt));
-        result.SetAttr("confirm", PyObject.FromManagedObject(Confirm));
-        result.SetAttr("alert", PyObject.FromManagedObject(Alert));
-        result.SetAttr("popup", PyObject.FromManagedObject(Popup));
-        result.SetAttr("note", PyObject.FromManagedObject(Note));
-        result.SetAttr("custom", PyObject.FromManagedObject(Custom));
-        result.SetAttr("newlist", PyObject.FromManagedObject(NewList));
-        result.SetAttr("newdatagrid", PyObject.FromManagedObject(NewDatagrid));
-        result.SetAttr("newvisualprompt", PyObject.FromManagedObject(NewVisualPrompt));
+        result.SetOwnedAttr("hideall", PyObject.FromManagedObject(HideAll));
+        result.SetOwnedAttr("prompt", PyObject.FromManagedObject(Prompt));
+        result.SetOwnedAttr("confirm", PyObject.FromManagedObject(Confirm));
+        result.SetOwnedAttr("alert", PyObject.FromManagedObject(Alert));
+        result.SetOwnedAttr("popup", PyObject.FromManagedObject(Popup));
+        result.SetOwnedAttr("note", PyObject.FromManagedObject(Note));
+        result.SetOwnedAttr("custom", PyObject.FromManagedObject(Custom));
+        result.SetOwnedAttr("newlist", PyObject.FromManagedObject(NewList));
+        result.SetOwnedAttr("newdatagrid", PyObject.FromManagedObject(NewDatagrid));
+        result.SetOwnedAttr("newvisualprompt", PyObject.FromManagedObject(NewVisualPrompt));
 #pragma warning restore CS8974
         return result;
     }

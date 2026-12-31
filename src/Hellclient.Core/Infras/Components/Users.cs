@@ -8,7 +8,8 @@ public class Users
 
     private IConnection? _conn(string id)
     {
-        return Identities.TryGetValue(id, out var conn) ? conn : null;
+        lock (Identities)
+            return Identities.TryGetValue(id, out var conn) ? conn : null;
     }
     private void onLogout(string id, IConnection conn)
     {
@@ -16,20 +17,20 @@ public class Users
     }
     public void Login(string id, IConnection conn)
     {
-        if (Identities.ContainsKey(id))
+        IConnection? oldConn;
+        lock (Identities)
         {
-            var oldConn = Identities[id];
-            onLogout(id, oldConn);
+            Identities.TryGetValue(id, out oldConn);
+            Identities[id] = conn;
         }
-        Identities[id] = conn;
+        if (oldConn != null && !ReferenceEquals(oldConn, conn)) onLogout(id, oldConn);
     }
     public void Logout(string id, IConnection conn)
     {
-        var user = Identities.TryGetValue(id, out var c) ? c : null;
-        if (user != null)
+        lock (Identities)
         {
-            onLogout(id, user);
-            Identities.Remove(id);
+            if (Identities.TryGetValue(id, out var user) && ReferenceEquals(user, conn))
+                Identities.Remove(id);
         }
     }
     public async Task SendByID(string id, byte[] data)

@@ -11,6 +11,7 @@ System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Inst
 TestTimerIndexes();
 await TestQueueTimer();
 TestTelnetBuffer();
+await TelnetRegressionTests.Run();
 Console.WriteLine("All regression tests passed.");
 
 static void TestTimerIndexes()

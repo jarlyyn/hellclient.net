@@ -8,11 +8,12 @@ using Hellclient.Core.Features.Services;
 
 namespace Hellclient.Core.Bootstrappers;
 
-public class AppCore
+public class AppCore : IAsyncDisposable
 {
     public static AppCore Instance { get; set; } = BuildDefault();
     public required Prophet Prophet { get; set; }
     public required Messenger Messenger { get; set; }
+    public async ValueTask DisposeAsync() => await Prophet.Stop();
     public static AppCore BuildDefault()
     {
         var logger = new FileLogger()

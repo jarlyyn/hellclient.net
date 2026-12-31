@@ -27,7 +27,30 @@ class TelnetClient
             return;
         }
         _client.Connect(ProxyHost, ProxyPort);
-        ExecuteSocks5Handshake(hostname, port);
+        try { ExecuteSocks5Handshake(hostname, port); }
+        catch { _client.Dispose(); throw; }
+    }
+    private static void SendAll(Socket socket, byte[] data)
+    {
+        var sent = 0;
+        while (sent < data.Length)
+        {
+            var count = socket.Send(data, sent, data.Length - sent, SocketFlags.None);
+            if (count == 0) throw new IOException("SOCKS5 代理连接已关闭。");
+            sent += count;
+        }
+    }
+    private static byte[] ReceiveExactly(Socket socket, int length)
+    {
+        var data = new byte[length];
+        var received = 0;
+        while (received < length)
+        {
+            var count = socket.Receive(data, received, length - received, SocketFlags.None);
+            if (count == 0) throw new IOException("SOCKS5 代理连接已关闭。");
+            received += count;
+        }
+        return data;
     }
     private void ExecuteSocks5Handshake(string RemoteHost, int RemotePort)
     {
@@ -36,10 +59,9 @@ class TelnetClient
         byte[] handshake = hasAuth
             ? new byte[] { 0x05, 0x02, 0x00, 0x02 }
             : new byte[] { 0x05, 0x01, 0x00 };
-        socket.Send(handshake);
-        byte[] response = new byte[2];
-        int received = socket.Receive(response);
-        if (received < 2 || response[0] != 0x05)
+        SendAll(socket, handshake);
+        byte[] response = ReceiveExactly(socket, 2);
+        if (response[0] != 0x05)
         {
             throw new IOException("SOCKS5 代理服务器握手失败。");
         }
@@ -49,6 +71,8 @@ class TelnetClient
 
             byte[] userBytes = Encoding.UTF8.GetBytes(ProxyUser);
             byte[] passBytes = Encoding.UTF8.GetBytes(ProxyPassword ?? "");
+            if (userBytes.Length is < 1 or > 255 || passBytes.Length is < 1 or > 255)
+                throw new IOException("SOCKS5 代理用户名或密码长度无效。");
             byte[] authRequest = new byte[3 + userBytes.Length + passBytes.Length];
 
             authRequest[0] = 0x01;
@@ -58,11 +82,10 @@ class TelnetClient
             authRequest[passOffset] = (byte)passBytes.Length;
             Buffer.BlockCopy(passBytes, 0, authRequest, passOffset + 1, passBytes.Length);
 
-            socket.Send(authRequest);
+            SendAll(socket, authRequest);
 
-            byte[] authResponse = new byte[2];
-            socket.Receive(authResponse);
-            if (authResponse[1] != 0x00)
+            byte[] authResponse = ReceiveExactly(socket, 2);
+            if (authResponse[0] != 0x01 || authResponse[1] != 0x00)
             {
                 throw new IOException("SOCKS5 代理身份验证失败。");
             }
@@ -70,6 +93,10 @@ class TelnetClient
         else if (response[1] == 0xFF)
         {
             throw new IOException("代理服务器拒绝了客户端的验证方法。");
+        }
+        else if (response[1] != 0x00)
+        {
+            throw new IOException("SOCKS5 代理选择了不支持的验证方法。");
         }
 
         // 3. 发送 CONNECT 请求告知目标地址
@@ -87,11 +114,13 @@ class TelnetClient
         {
             addressType = 0x03;
             byte[] domainBytes = Encoding.ASCII.GetBytes(RemoteHost);
+            if (domainBytes.Length is < 1 or > 255) throw new IOException("SOCKS5 目标域名长度无效。");
             addressBytes = new byte[domainBytes.Length + 1];
             addressBytes[0] = (byte)domainBytes.Length;
             Buffer.BlockCopy(domainBytes, 0, addressBytes, 1, domainBytes.Length);
         }
 
+        if (RemotePort is < 1 or > 65535) throw new IOException("SOCKS5 目标端口无效。");
         byte[] portBytes = BitConverter.GetBytes((ushort)RemotePort);
         if (BitConverter.IsLittleEndian) Array.Reverse(portBytes);
 
@@ -102,16 +131,23 @@ class TelnetClient
         Buffer.BlockCopy(addressBytes, 0, connectRequest, offset, addressBytes.Length); offset += addressBytes.Length;
         Buffer.BlockCopy(portBytes, 0, connectRequest, offset, 2);
 
-        socket.Send(connectRequest);
+        SendAll(socket, connectRequest);
 
         // 4. 接收连接响应
-        byte[] connectResponse = new byte[256];
-        int resLen = socket.Receive(connectResponse);
+        byte[] connectResponse = ReceiveExactly(socket, 4);
 
-        if (resLen < 4 || connectResponse[0] != 0x05 || connectResponse[1] != 0x00)
+        if (connectResponse[0] != 0x05 || connectResponse[1] != 0x00 || connectResponse[2] != 0x00)
         {
             throw new IOException($"无法通过代理连接到目标服务器。错误码: {connectResponse[1]}");
         }
+        int addressLength = connectResponse[3] switch
+        {
+            0x01 => 4,
+            0x04 => 16,
+            0x03 => ReceiveExactly(socket, 1)[0],
+            _ => throw new IOException("SOCKS5 代理返回了无效的地址类型。")
+        };
+        ReceiveExactly(socket, addressLength + 2);
 
     }
     public NetworkStream GetStream()
@@ -166,7 +202,6 @@ public class Telnet : IMudConnection
         if (!Compressed)
         {
             Compressed = true;
-            DataStream = new ZLibStream(_client.GetStream(), CompressionMode.Decompress);
         }
     }
     private void AppendSubnegotiationByte(byte data)
@@ -204,18 +239,19 @@ public class Telnet : IMudConnection
                 {
                     switch (data)
                     {
-                        case TelnetCommand.CmdGoAhead:
-                        case TelnetCommand.CmdEraseLine:
-                            status = StatusNormal;
-                            OnCommandReceived?.Invoke(this, new TelnetCommand(data, [data]));
-                            break;
                         case TelnetCommand.CmdSubnegotiation:
                             status = StatusSb;
                             break;
-                        default:
+                        case TelnetCommand.CmdDo:
+                        case TelnetCommand.CmdDont:
+                        case TelnetCommand.CmdWill:
+                        case TelnetCommand.CmdWont:
                             currentcmd = data;
                             status = StatusCmd;
-                            OnCommandReceived?.Invoke(this, new TelnetCommand(data, [data]));
+                            break;
+                        default:
+                            status = StatusNormal;
+                            OnCommandReceived?.Invoke(this, new TelnetCommand(data, []));
                             break;
                     }
                 }
@@ -301,6 +337,8 @@ public class Telnet : IMudConnection
                         OnByte(buffer[i]);
                         if (currentCompressed != Compressed)
                         {
+                            var prefix = buffer.AsMemory(i + 1, bytesRead - i - 1).ToArray();
+                            DataStream = new ZLibStream(new PrefixReadStream(prefix, rawstream), CompressionMode.Decompress);
                             break;
                         }
 
@@ -379,4 +417,39 @@ public class Telnet : IMudConnection
     {
         await Send(command.ToByteArray());
     }
+}
+
+// Replays bytes already read from the socket before continuing with the live stream.
+internal sealed class PrefixReadStream(byte[] prefix, Stream stream) : Stream
+{
+    private int _position;
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+    public override int Read(Span<byte> buffer)
+    {
+        if (_position == prefix.Length) return stream.Read(buffer);
+        var count = Math.Min(buffer.Length, prefix.Length - _position);
+        prefix.AsSpan(_position, count).CopyTo(buffer);
+        _position += count;
+        return count;
+    }
+    public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        if (_position == prefix.Length) return stream.ReadAsync(buffer, cancellationToken);
+        var count = Math.Min(buffer.Length, prefix.Length - _position);
+        prefix.AsMemory(_position, count).CopyTo(buffer);
+        _position += count;
+        return ValueTask.FromResult(count);
+    }
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    protected override void Dispose(bool disposing) { if (disposing) stream.Dispose(); base.Dispose(disposing); }
+    public override void Flush() => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }

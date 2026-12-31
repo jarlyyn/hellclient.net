@@ -52,19 +52,19 @@ public class PyUserinputVisualPrompt(IWorld world,VisualPrompt visualPrompt)
     {
 #pragma warning disable CS8974
         var result = (new UserinputVisualPrompt()).ToPython();
-        result.SetAttr("Publish", PyObject.FromManagedObject(Publish));
-        result.SetAttr("SetMediaType", PyObject.FromManagedObject(SetMediaType));
-        result.SetAttr("SetPortrait", PyObject.FromManagedObject(SetPortrait));
-        result.SetAttr("SetValue", PyObject.FromManagedObject(SetValue));
-        result.SetAttr("SetRefreshCallback", PyObject.FromManagedObject(SetRefreshCallback));
-        result.SetAttr("Append", PyObject.FromManagedObject(Append));
+        result.SetOwnedAttr("Publish", PyObject.FromManagedObject(Publish));
+        result.SetOwnedAttr("SetMediaType", PyObject.FromManagedObject(SetMediaType));
+        result.SetOwnedAttr("SetPortrait", PyObject.FromManagedObject(SetPortrait));
+        result.SetOwnedAttr("SetValue", PyObject.FromManagedObject(SetValue));
+        result.SetOwnedAttr("SetRefreshCallback", PyObject.FromManagedObject(SetRefreshCallback));
+        result.SetOwnedAttr("Append", PyObject.FromManagedObject(Append));
 
-        result.SetAttr("publish", PyObject.FromManagedObject(Publish));
-        result.SetAttr("setmediatype", PyObject.FromManagedObject(SetMediaType));
-        result.SetAttr("setportrait", PyObject.FromManagedObject(SetPortrait));
-        result.SetAttr("setvalue", PyObject.FromManagedObject(SetValue));
-        result.SetAttr("setrefreshcallback", PyObject.FromManagedObject(SetRefreshCallback));
-        result.SetAttr("append", PyObject.FromManagedObject(Append));
+        result.SetOwnedAttr("publish", PyObject.FromManagedObject(Publish));
+        result.SetOwnedAttr("setmediatype", PyObject.FromManagedObject(SetMediaType));
+        result.SetOwnedAttr("setportrait", PyObject.FromManagedObject(SetPortrait));
+        result.SetOwnedAttr("setvalue", PyObject.FromManagedObject(SetValue));
+        result.SetOwnedAttr("setrefreshcallback", PyObject.FromManagedObject(SetRefreshCallback));
+        result.SetOwnedAttr("append", PyObject.FromManagedObject(Append));
 
         return result;
 #pragma warning restore CS8974

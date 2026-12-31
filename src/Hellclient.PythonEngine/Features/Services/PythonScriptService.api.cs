@@ -15,12 +15,12 @@ public partial class PythonScriptService
     {
         using (call)
         {
-        scope.Set(name, call);
-        world.SetAttr(name.ToLower(), call);
-        if (name.ToLower() != name)
-        {
-            world.SetAttr(name, call);
-        }
+            scope.Set(name, call);
+            world.SetAttr(name.ToLower(), call);
+            if (name.ToLower() != name)
+            {
+                world.SetAttr(name, call);
+            }
         }
     }
 

@@ -219,10 +219,22 @@ public class TitanService : ITitanService
     }
     private void onBroadcast(TitanContext context, IWorld world, Broadcast bc)
     {
-        for (var i = 0; i < context.Worlds.Count; i++)
+        // The sender may already hold its world lock. Take the worlds snapshot
+        // off that thread to avoid reversing the worlds/world lock order.
+        _ = Task.Run(() =>
         {
-            world.DoSendBroadcastToScript(bc);
-        }
+            IWorld[] worlds;
+            lock (context.Worlds) worlds = context.Worlds.Values.ToArray();
+            foreach (var target in worlds)
+            {
+                _ = Task.Run(async () =>
+                {
+                    await target.Lock.WaitAsync();
+                    try { target.DoSendBroadcastToScript(bc); }
+                    finally { target.Lock.Release(); }
+                });
+            }
+        });
 
         if (bc.Global)
         {
@@ -726,12 +738,16 @@ public class TitanService : ITitanService
         {
             return;
         }
+        saveWorld(context, w, isautosave);
+    }
+    private void saveWorld(TitanContext context, IWorld w, bool isautosave)
+    {
         if (isautosave && !w.GetAutoSave())
         {
             return;
         }
         var data = w.DoEncode();
-        File.WriteAllText(GetWorldPath(context, id), data, Encoding.UTF8);
+        File.WriteAllText(GetWorldPath(context, w.ID), data, Encoding.UTF8);
     }
 
     public void SaveWorld(TitanContext context, string id)
@@ -893,11 +909,11 @@ public class TitanService : ITitanService
             w.Lock.Wait();
             try
             {
-                var itemtype = GetAliasType(context, world, id);
+                var itemtype = w.GetAlias(id)?.ByUser();
                 w.DoDeleteAlias(id);
                 if (itemtype != null && itemtype.Value)
                 {
-                    AutoSaveWorld(context, id);
+                    saveWorld(context, w, true);
                 }
             }
             finally
@@ -1026,11 +1042,11 @@ public class TitanService : ITitanService
             w.Lock.Wait();
             try
             {
-                var itemtype = GetTriggerType(context, world, id);
+                var itemtype = w.GetTrigger(id)?.ByUser();
                 w.DoDeleteTrigger(id);
                 if (itemtype != null && itemtype.Value)
                 {
-                    AutoSaveWorld(context, id);
+                    saveWorld(context, w, true);
                 }
             }
             finally
@@ -1168,11 +1184,11 @@ public class TitanService : ITitanService
             w.Lock.Wait();
             try
             {
-                var itemtype = GetTimerType(context, world, id);
+                var itemtype = w.GetTimer(id)?.ByUser();
                 w.DoDeleteTimer(id);
                 if (itemtype != null && itemtype.Value)
                 {
-                    AutoSaveWorld(context, id);
+                    saveWorld(context, w, true);
                 }
             }
             finally
@@ -1828,7 +1844,7 @@ public class TitanService : ITitanService
     {
         context.HellSwitch.OnGlobalMessage += (sender, e) => Task.Run(() => OnGlobalMessage(context, e));
         context.HellSwitch.OnSwitchStatusChange += (sender, e) => Task.Run(() => OnSwitchStatusChange(context, e));
-        Task.Run(context.HellSwitch.Start);
+        _ = context.HellSwitch.Start();
     }
     public void Stop(TitanContext context)
     {

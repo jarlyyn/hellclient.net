@@ -41,17 +41,17 @@ public class PyUserinputList(IWorld world, DataList dataList)
     {
 #pragma warning disable CS8974
         var result = (new UserinputLIst()).ToPython();
-        result.SetAttr("Append", PyObject.FromManagedObject(Append));
-        result.SetAttr("Publish", PyObject.FromManagedObject(Publish));
-        result.SetAttr("SetValues", PyObject.FromManagedObject(SetValues));
-        result.SetAttr("SetMulti", PyObject.FromManagedObject(SetMulti));
-        result.SetAttr("SetMutli", PyObject.FromManagedObject(SetMulti));//backwards compatibility
+        result.SetOwnedAttr("Append", PyObject.FromManagedObject(Append));
+        result.SetOwnedAttr("Publish", PyObject.FromManagedObject(Publish));
+        result.SetOwnedAttr("SetValues", PyObject.FromManagedObject(SetValues));
+        result.SetOwnedAttr("SetMulti", PyObject.FromManagedObject(SetMulti));
+        result.SetOwnedAttr("SetMutli", PyObject.FromManagedObject(SetMulti));//backwards compatibility
 
-        result.SetAttr("append", PyObject.FromManagedObject(Append));
-        result.SetAttr("publish", PyObject.FromManagedObject(Publish));
-        result.SetAttr("setvalues", PyObject.FromManagedObject(SetValues));
-        result.SetAttr("setmulti", PyObject.FromManagedObject(SetMulti));
-        result.SetAttr("setmutli", PyObject.FromManagedObject(SetMulti));//backwards compatibility
+        result.SetOwnedAttr("append", PyObject.FromManagedObject(Append));
+        result.SetOwnedAttr("publish", PyObject.FromManagedObject(Publish));
+        result.SetOwnedAttr("setvalues", PyObject.FromManagedObject(SetValues));
+        result.SetOwnedAttr("setmulti", PyObject.FromManagedObject(SetMulti));
+        result.SetOwnedAttr("setmutli", PyObject.FromManagedObject(SetMulti));//backwards compatibility
         return result;
 #pragma warning restore CS8974
     }
