@@ -4,7 +4,14 @@ namespace Hellclient.World.Cores;
 
 public partial class World
 {
-        public void DoConnectServer() => Service.ConnService.Connect(Context);
+        public void DoConnectServer()
+        {
+            lock (_connectionLifecycleLock)
+            {
+                if (Volatile.Read(ref _disposed) != 0) return;
+                Service.ConnService.Connect(Context);
+            }
+        }
         public void DoCloseServer() => Service.ConnService.Close(Context);
         public bool GetConnConnected() => Service.ConnService.IsConnected(Context);
         public void AddAnsi(string data) => Service.ConvertService.AddAnsi(Context, data);

@@ -9,6 +9,8 @@ namespace Hellclient.World.Cores;
 
 public partial class World : IWorld
 {
+    private readonly object _connectionLifecycleLock = new();
+    private int _disposed;
     public World(string id, IWorldService service, WorldPaths paths, ILogger logger, Func<IWorld,Func<string, IScriptEngine>> scriptEngineCreatorFactory)
     {
         Context = new WorldContext()
@@ -34,7 +36,13 @@ public partial class World : IWorld
     }
     public void Dispose()
     {
-        Task.Run(() => DoCloseServer());
+        // Mark closed before scheduling cleanup so a delayed connect cannot start.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _ = Task.Run(() =>
+        {
+            // If a connect is already running, close only after it has returned.
+            lock (_connectionLifecycleLock) DoCloseServer();
+        });
     }
     private IWorldService Service { get; init; }
     public WorldEventBus EventBus { get => Context.EventBus; }

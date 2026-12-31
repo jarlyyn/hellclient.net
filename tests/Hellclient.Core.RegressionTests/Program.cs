@@ -25,6 +25,7 @@ try
     await TestLockOrder(deployment, logger);
     TestFocus(deployment, logger);
     TestConnectionReplacement();
+    await TestRoomConcurrency();
     await TestCommandOrder(deployment, logger);
     Console.WriteLine("Core regression tests passed.");
 }
@@ -75,6 +76,34 @@ static void TestConnectionReplacement()
     Check(ReferenceEquals(users.Identities["user"], next) && next.CloseCount == 0, "old connection logged out its replacement");
     users.Logout("user", next);
     Check(!users.Identities.ContainsKey("user"), "current connection was not removed");
+}
+
+static async Task TestRoomConcurrency()
+{
+    var room = new Hellclient.Core.Infras.Components.Room();
+    var first = new RoomConnection("first");
+    var second = new RoomConnection("second");
+    var late = new RoomConnection("late");
+    room.Join(first);
+    room.Join(second);
+    first.OnSend = () => { room.Leave(second); room.Join(late); };
+    room.Broadcast([1]);
+    Check(first.SendCount == 1 && second.SendCount == 1 && late.SendCount == 0, "room broadcast did not use a membership snapshot");
+    room.Members().Clear();
+    Check(room.Members().Count == 2, "room membership exposed mutable state");
+
+    var rooms = new Rooms();
+    var connections = Enumerable.Range(0, 8).Select(i => new RoomConnection(i.ToString())).ToArray();
+    await Task.WhenAll(connections.Select(conn => Task.Run(() =>
+    {
+        for (var i = 0; i < 2000; i++)
+        {
+            rooms.Join("room", conn);
+            rooms.Broadcast("room", [1]);
+            rooms.Leave("room", conn);
+        }
+    }))).WaitAsync(TimeSpan.FromSeconds(10));
+    Check(rooms.RoomsMap.Count == 0, "empty room was not removed");
 }
 
 static async Task TestCreateWorld(Deployment deployment, TestLogger logger)
@@ -229,4 +258,15 @@ class FakeConnection : IConnection
     public string ID() => "test";
     public Task Send(byte[] data) => Task.CompletedTask;
     public Task Close() { CloseCount++; OnClose?.Invoke(this, EventArgs.Empty); return Task.CompletedTask; }
+}
+
+class RoomConnection(string id) : IConnection
+{
+    public int SendCount;
+    public Action? OnSend;
+    public EventHandler<byte[]>? OnMessage { get; set; }
+    public EventHandler? OnClose { get; set; }
+    public string ID() => id;
+    public Task Send(byte[] data) { Interlocked.Increment(ref SendCount); OnSend?.Invoke(); return Task.CompletedTask; }
+    public Task Close() => Task.CompletedTask;
 }

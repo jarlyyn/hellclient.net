@@ -4,6 +4,8 @@ using Hellclient.World.Features.Services;
 using Hellclient.World.Infras.Components;
 using Hellclient.World.States;
 using Hellclient.World.Types;
+using Hellclient.World.Cores;
+using Hellclient.World.Features.WorldServices;
 using WorldTimer = Hellclient.World.Types.Timer;
 using WorldQueue = Hellclient.World.Infras.Components.Queue;
 
@@ -13,6 +15,7 @@ await TestQueueTimer();
 TestTelnetBuffer();
 QueueRegressionTests.Run();
 await TelnetRegressionTests.Run();
+await TestWorldConnectionLifecycle();
 Console.WriteLine("All regression tests passed.");
 
 static void TestTimerIndexes()
@@ -121,6 +124,37 @@ static void TestTelnetBuffer()
     Check(commands.Count == 0, "ordinary byte overflow was published");
 }
 
+static async Task TestWorldConnectionLifecycle()
+{
+    static World CreateWorld(LifecycleConnService conn) => new(
+        "lifecycle", new WorldService { ConnService = conn }, new WorldPaths(), new TestLogger(),
+        _ => _ => throw new NotSupportedException());
+
+    var stopped = new LifecycleConnService();
+    var closedWorld = CreateWorld(stopped);
+    closedWorld.Dispose();
+    closedWorld.DoConnectServer();
+    await stopped.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+    Check(stopped.ConnectCount == 0, "disposed world started a delayed connection");
+
+    var connecting = new LifecycleConnService { BlockConnect = true };
+    var world = CreateWorld(connecting);
+    var connect = Task.Run(world.DoConnectServer);
+    try
+    {
+        await connecting.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        world.Dispose();
+        world.Dispose();
+        connecting.Release.Set();
+        await connect.WaitAsync(TimeSpan.FromSeconds(3));
+        await connecting.Closed.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        world.DoConnectServer();
+        Check(connecting.ConnectCount == 1, "disposed world reconnected");
+        Check(connecting.CloseCount == 1 && connecting.ClosedAfterConnect, "close was not serialized after the in-progress connection");
+    }
+    finally { connecting.Release.Set(); }
+}
+
 static void Check(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
@@ -130,4 +164,34 @@ class TestLogger : Hellclient.World.Types.ILogger
 {
     public void Log(string message) { }
     public void WorldLog(string world, string message) { }
+}
+
+class LifecycleConnService : IConnService
+{
+    public bool BlockConnect;
+    public int ConnectCount;
+    public int CloseCount;
+    public bool ConnectFinished;
+    public bool ClosedAfterConnect;
+    public readonly ManualResetEventSlim Release = new();
+    public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public readonly TaskCompletionSource Closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public void InstallTo(WorldContext context) { }
+    public void Connect(WorldContext context)
+    {
+        Interlocked.Increment(ref ConnectCount);
+        Started.TrySetResult();
+        if (BlockConnect) Release.Wait();
+        ConnectFinished = true;
+    }
+    public void Close(WorldContext context)
+    {
+        Interlocked.Increment(ref CloseCount);
+        ClosedAfterConnect = ConnectFinished;
+        Closed.TrySetResult();
+    }
+    public void Stop(WorldContext context) { }
+    public void Send(WorldContext context, byte[] message) { }
+    public bool IsConnected(WorldContext context) => false;
+    public byte[] GetBuffer(WorldContext context) => [];
 }

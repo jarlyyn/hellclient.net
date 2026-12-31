@@ -5,36 +5,42 @@ namespace Hellclient.Core.Infras.Components;
 public class Room
 {
     public string Id { get; set; } = "";
-    public List<IConnection> Conns { get; set; } = new();
+    private readonly object _lock = new();
+    private readonly List<IConnection> _conns = new();
+    // Expose snapshots so callers cannot mutate the membership without the lock.
+    public List<IConnection> Conns => Members();
     public List<IConnection> Members()
     {
-        return Conns;
+        lock (_lock) return new List<IConnection>(_conns);
     }
     public bool Join(IConnection conn)
     {
-        if (Conns.Contains(conn))
+        lock (_lock)
         {
-            return false;
+            if (_conns.Contains(conn)) return false;
+            _conns.Add(conn);
+            return true;
         }
-        Conns.Add(conn);
-        return true;
     }
     public bool Leave(IConnection conn)
     {
-        var newid=conn.ID();
-        for (int i = 0; i < Conns.Count; i++)
+        var newid = conn.ID();
+        lock (_lock)
         {
-            if (Conns[i].ID() == newid)
+            for (int i = 0; i < _conns.Count; i++)
             {
-                Conns.RemoveAt(i);
-                return true;
+                if (_conns[i].ID() == newid)
+                {
+                    _conns.RemoveAt(i);
+                    return true;
+                }
             }
+            return false;
         }
-        return false;
     }
     public void Broadcast(byte[] data)
     {
-        foreach (var conn in Conns)
+        foreach (var conn in Members())
         {
             conn.Send(data);
         }
@@ -43,31 +49,42 @@ public class Room
 
 public class Rooms
 {
-    public Dictionary<string, Room> RoomsMap { get; set; } = [];
+    private readonly object _lock = new();
+    private readonly Dictionary<string, Room> _rooms = [];
+    public Dictionary<string, Room> RoomsMap
+    {
+        get { lock (_lock) return new Dictionary<string, Room>(_rooms); }
+    }
     public void Join(string roomId, IConnection conn)
     {
-        if (!RoomsMap.ContainsKey(roomId))
+        lock (_lock)
         {
-            RoomsMap[roomId] = new Room { Id = roomId };
+            if (!_rooms.TryGetValue(roomId, out var room))
+            {
+                room = new Room { Id = roomId };
+                _rooms[roomId] = room;
+            }
+            room.Join(conn);
         }
-        RoomsMap[roomId].Join(conn);
     }
     public void Leave(string roomId, IConnection conn)
     {
-        if (RoomsMap.ContainsKey(roomId))
+        lock (_lock)
         {
-            RoomsMap[roomId].Leave(conn);
-            if (RoomsMap[roomId].Conns.Count == 0)
+            if (_rooms.TryGetValue(roomId, out var room))
             {
-                RoomsMap.Remove(roomId);
+                room.Leave(conn);
+                if (room.Members().Count == 0) _rooms.Remove(roomId);
             }
         }
     }
     public void Broadcast(string roomId, byte[] data)
     {
-        if (RoomsMap.ContainsKey(roomId))
+        List<IConnection> members;
+        lock (_lock)
         {
-            RoomsMap[roomId].Broadcast(data);
+            members = _rooms.TryGetValue(roomId, out var room) ? room.Members() : [];
         }
+        foreach (var conn in members) conn.Send(data);
     }
 }
