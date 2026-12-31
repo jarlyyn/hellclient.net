@@ -18,6 +18,7 @@ public class QueueService : IQueueService
 {
     public void InstallTo(WorldContext context)
     {
+        context.EventBus.CloseEvent += (sender, args) => context.Queue.Close();
         context.EventBus.QueueDelayUpdatedEvent += (sender, args) =>
         {
             Task.Run(() => _onDelayUpdate(context));
@@ -64,6 +65,7 @@ public class QueueService : IQueueService
         if (context.Queue.List.Count == 0)
         {
             context.Queue.Pending = false;
+            context.Queue.StopTimer();
         }
         return l;
     }
@@ -137,6 +139,7 @@ public class QueueService : IQueueService
         send(context);
         if (context.Queue.List.Count == 0)
         {
+            context.Queue.Pending = false;
             context.Queue.StopTimer();
         }
     }

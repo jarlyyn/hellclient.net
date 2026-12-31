@@ -129,11 +129,14 @@ class TelnetClient
 }
 public class Telnet : IMudConnection
 {
+    public const int DefaultBufferSize = 4096;
     public const int StatusNormal = 0;
     public const int StatusIAC = 1;
     public const int StatusCmd = 2;
     public const int StatusSb = 3;
     public const int StatusSbIac = 4;
+    private const int StatusSbDiscard = 5;
+    private const int StatusSbDiscardIac = 6;
     private TelnetClient _client { get; set; } = new TelnetClient();
     private CancellationTokenSource _cts = new CancellationTokenSource();
     public string Host { get; set; } = "";
@@ -165,6 +168,17 @@ public class Telnet : IMudConnection
             Compressed = true;
             DataStream = new ZLibStream(_client.GetStream(), CompressionMode.Decompress);
         }
+    }
+    private void AppendSubnegotiationByte(byte data)
+    {
+        if (_buffer.Count >= DefaultBufferSize)
+        {
+            _buffer.Clear();
+            status = StatusSbDiscard;
+            return;
+        }
+        _buffer.Add(data);
+        status = StatusSb;
     }
     private void OnByte(byte data)
     {
@@ -217,14 +231,13 @@ public class Telnet : IMudConnection
                 }
                 else
                 {
-                    _buffer.Add(data);
+                    AppendSubnegotiationByte(data);
                 }
                 return;
             case StatusSbIac:
                 if (data == 0xFF) // IAC
                 {
-                    _buffer.Add(data);
-                    status = StatusSb;
+                    AppendSubnegotiationByte(data);
                 }
                 else if (data == TelnetCommand.CmdEndSubnegotiation)
                 {
@@ -242,6 +255,15 @@ public class Telnet : IMudConnection
                     _buffer.Clear();
                     status = StatusNormal;
                 }
+                return;
+            case StatusSbDiscard:
+                if (data == TelnetCommand.CmdIAC)
+                {
+                    status = StatusSbDiscardIac;
+                }
+                return;
+            case StatusSbDiscardIac:
+                status = data == TelnetCommand.CmdEndSubnegotiation ? StatusNormal : StatusSbDiscard;
                 return;
         }
     }
@@ -261,7 +283,7 @@ public class Telnet : IMudConnection
         using (NetworkStream rawstream = _client.GetStream())
         {
             DataStream = rawstream;
-            byte[] buffer = new byte[4096];
+            byte[] buffer = new byte[DefaultBufferSize];
             try
             {
                 while (_client.Connected)

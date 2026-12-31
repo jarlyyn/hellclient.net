@@ -352,6 +352,8 @@ public class Timers
             return null;
         }
         All.Remove(id);
+        ByUser.Remove(id);
+        ByScript.Remove(id);
         if (t.Data.Name != "")
         {
             Named.Remove(t.Data.PrefixedName());
